@@ -37,6 +37,8 @@ export class Game {
     this.strandedT = 0;
     this.deepScan = false; // unlocked by carrying Xenocrystal
     this.riftFound = false;
+    this.riftBannerT = 0; // seconds the "RIFT FOUND" banner stays on screen
+    this.refuelT = 0; // seconds the refuel flash stays visible
     this.derelictRead = false;
     this.particles = [];
     this.camera = { x: this.ship.x - CANVAS_W / 2, y: this.ship.y - CANVAS_H / 2 };
@@ -103,6 +105,10 @@ export class Game {
     if (Math.hypot(rift.x - this.ship.x, rift.y - this.ship.y) - rift.radius <= DEEP_SCAN_RANGE) {
       rift.found = true;
       this.riftFound = true;
+      // P0: the find must be VISIBLE, not just a log line — banner on
+      // screen, edge marker, and auto-nav so the player can fly to it.
+      this.riftBannerT = 6;
+      this.navTarget = rift;
       this.addLog('DEEP SCAN: Whisper Rift found! An anomaly hums at the edge of the charts.', 'find');
       this.sound.deepPing();
       this.flash = 0.6;
@@ -133,12 +139,15 @@ export class Game {
     }
     this.mining = body;
     this.mineProgress += dt;
-    if (Math.random() < dt * 6) {
+    // Mining spray along the beam, in the resource's color.
+    const beamX = (this.ship.x + body.x) / 2;
+    const beamY = (this.ship.y + body.y) / 2;
+    if (Math.random() < dt * 14) {
       this.particles.push({
-        x: this.ship.x + (Math.random() - 0.5) * 30,
-        y: this.ship.y + (Math.random() - 0.5) * 30,
-        vx: (Math.random() - 0.5) * 40, vy: (Math.random() - 0.5) * 40,
-        life: 0.5, color: RESOURCES[body.resource].color,
+        x: beamX + (Math.random() - 0.5) * 36,
+        y: beamY + (Math.random() - 0.5) * 36,
+        vx: (Math.random() - 0.5) * 60, vy: (Math.random() - 0.5) * 60,
+        life: 0.6, color: RESOURCES[body.resource].color,
       });
     }
     if (this.mineProgress >= MINE_TICK) {
@@ -147,6 +156,21 @@ export class Game {
       this.cargo[body.resource] = (this.cargo[body.resource] || 0) + 1;
       this.cargoTotal += 1;
       this.sound.tick();
+      // Impact burst at the surface point nearest the ship.
+      const dx = this.ship.x - body.x;
+      const dy = this.ship.y - body.y;
+      const d = Math.hypot(dx, dy) || 1;
+      const px = body.x + (dx / d) * body.radius;
+      const py = body.y + (dy / d) * body.radius;
+      for (let i = 0; i < 4; i++) {
+        this.particles.push({
+          x: px + (Math.random() - 0.5) * 10,
+          y: py + (Math.random() - 0.5) * 10,
+          vx: (dx / d) * 40 + (Math.random() - 0.5) * 50,
+          vy: (dy / d) * 40 + (Math.random() - 0.5) * 50,
+          life: 0.5, color: RESOURCES[body.resource].color,
+        });
+      }
       if (body.resource === 'xenocrystal' && !this.deepScan) {
         this.deepScan = true;
         this.addLog('Xenocrystal aboard! Its resonance powers the DEEP SCAN (Q).', 'find');
@@ -184,6 +208,16 @@ export class Game {
       this.sound.chime();
     }
     this.ship.fuel = FUEL_MAX;
+    this.refuelT = 1.5; // green flash + burst below show the refuel
+    for (let i = 0; i < 26; i++) {
+      const a = (i / 26) * Math.PI * 2;
+      this.particles.push({
+        x: this.ship.x + Math.cos(a) * 22,
+        y: this.ship.y + Math.sin(a) * 22,
+        vx: Math.cos(a) * 60, vy: Math.sin(a) * 60,
+        life: 0.8, color: i % 2 ? '#7dff8a' : '#7fd4ff',
+      });
+    }
     this.setToast(`Refueled to ${FUEL_MAX}. Delivered ${this.delivered}/${DELIVER_QUOTA}.`, 3);
     if (this.delivered >= DELIVER_QUOTA) this.win();
   }
@@ -231,6 +265,8 @@ export class Game {
     if (this.scanCooldown > 0) this.scanCooldown -= dt;
     if (this.toastT > 0) this.toastT -= dt;
     if (this.flash > 0) this.flash -= dt;
+    if (this.riftBannerT > 0) this.riftBannerT -= dt;
+    if (this.refuelT > 0) this.refuelT -= dt;
     if (this.scanPulse) {
       this.scanPulse.r += 900 * dt;
       if (this.scanPulse.r >= this.scanPulse.max) this.scanPulse = null;
@@ -250,6 +286,17 @@ export class Game {
       this.dockProgress += dt;
       this.ship.vx *= 0.9;
       this.ship.vy *= 0.9;
+      // Cargo pods drift from the ship to the station while docked.
+      const h = this.world.harbor;
+      const pdx = h.x - this.ship.x;
+      const pdy = h.y - this.ship.y;
+      const pd = Math.hypot(pdx, pdy) || 1;
+      this.particles.push({
+        x: this.ship.x + (Math.random() - 0.5) * 14,
+        y: this.ship.y + (Math.random() - 0.5) * 14,
+        vx: (pdx / pd) * 70, vy: (pdy / pd) * 70,
+        life: 0.8, color: '#7dff8a',
+      });
       if (this.dockProgress >= 1.2) {
         this.docked = false;
         this.deliverCargo();

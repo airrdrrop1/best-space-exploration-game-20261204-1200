@@ -3,7 +3,7 @@
 
 import {
   CANVAS_W, CANVAS_H, WORLD_W, WORLD_H, SECTOR, RESOURCES,
-  FUEL_MAX, CARGO_MAX, DELIVER_QUOTA,
+  FUEL_MAX, CARGO_MAX, DELIVER_QUOTA, MINE_TICK,
 } from './config.js';
 import { formatClock } from './discoveries.js';
 
@@ -199,6 +199,26 @@ function drawMinimap(ctx, game) {
   // Viewport rectangle.
   ctx.strokeStyle = 'rgba(160,200,255,0.45)';
   ctx.strokeRect(mx + game.camera.x * sx, my + game.camera.y * sy, CANVAS_W * sx, CANVAS_H * sy);
+  // Legend (P1) — the dots mean nothing without it.
+  const legend = [
+    ['#ffffff', 'you'],
+    ['#7fd4ff', 'Harbor Station'],
+    ['#7dff8a', 'scanned planet (color = resource)'],
+    ['#5a6d8a', 'uncharted planet'],
+    ['#ffd27f', 'site'],
+    ['#ff8fa3', 'Whisper Rift'],
+  ];
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'left';
+  legend.forEach((row, i) => {
+    const ly = my + mh + 24 + i * 13;
+    ctx.fillStyle = row[0];
+    ctx.beginPath();
+    ctx.arc(mx + 4, ly - 3, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#9fb4d8';
+    ctx.fillText(row[1], mx + 12, ly);
+  });
   ctx.restore();
 }
 
@@ -233,7 +253,7 @@ function drawHud(ctx, game) {
   roundRect(ctx, fx + 70, 14, 130, 16, 4);
   ctx.fill();
   const fw = (130 * g.ship.fuel) / FUEL_MAX;
-  ctx.fillStyle = g.ship.fuel < 25 ? '#e05244' : '#3fa7ff';
+  ctx.fillStyle = g.refuelT > 0 ? '#7dff8a' : (g.ship.fuel < 25 ? '#e05244' : '#3fa7ff');
   if (fw > 0) {
     roundRect(ctx, fx + 70, 14, fw, 16, 4);
     ctx.fill();
@@ -310,14 +330,39 @@ function drawHud(ctx, game) {
   ctx.restore();
 }
 
+function wrapLine(ctx, text, maxW) {
+  const words = text.split(' ');
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const test = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(test).width > maxW && cur) {
+      lines.push(cur);
+      cur = w;
+    } else {
+      cur = test;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
 function drawLog(ctx, game) {
   const entries = game.log.recent(6);
   const x = 14;
   const y = 58;
-  const w = 330;
+  const w = 380;
   const rowH = 19;
-  const h = 30 + entries.length * rowH;
   ctx.save();
+  ctx.font = '11px monospace';
+  const colors = { find: '#ffd27f', scan: '#7fd4ff', deliver: '#7dff8a', goal: '#c77dff', info: '#c7d6ee' };
+  // Wrap long entries instead of cutting them with "…" (P1).
+  const wrapped = entries.map((e) => ({
+    color: colors[e.kind] || '#c7d6ee',
+    lines: wrapLine(ctx, `[${formatClock(e.t)}] ${e.text}`, w - 24).slice(0, 2),
+  }));
+  const totalRows = wrapped.reduce((n, e) => n + e.lines.length, 0);
+  const h = 30 + totalRows * rowH;
   ctx.fillStyle = 'rgba(5,10,22,0.78)';
   roundRect(ctx, x, y, w, h, 8);
   ctx.fill();
@@ -328,12 +373,14 @@ function drawLog(ctx, game) {
   ctx.fillStyle = '#9fb4d8';
   ctx.fillText('— DISCOVERY LOG —', x + 12, y + 19);
   ctx.font = '11px monospace';
-  entries.forEach((e, i) => {
-    const colors = { find: '#ffd27f', scan: '#7fd4ff', deliver: '#7dff8a', goal: '#c77dff', info: '#c7d6ee' };
-    ctx.fillStyle = colors[e.kind] || '#c7d6ee';
-    const line = `[${formatClock(e.t)}] ${e.text}`;
-    ctx.fillText(line.length > 52 ? line.slice(0, 49) + '…' : line, x + 12, y + 38 + i * rowH);
-  });
+  let row = 0;
+  for (const e of wrapped) {
+    ctx.fillStyle = e.color;
+    for (const line of e.lines) {
+      ctx.fillText(line, x + 12, y + 38 + row * rowH);
+      row += 1;
+    }
+  }
   ctx.restore();
 }
 
@@ -382,6 +429,13 @@ function drawOverlays(ctx, game) {
   if (game.flash > 0) {
     ctx.save();
     ctx.fillStyle = `rgba(199,125,255,${(game.flash * 0.25).toFixed(3)})`;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    ctx.restore();
+  }
+  // Refuel flash (P1) — green wash while the tank fills back up.
+  if (game.refuelT > 0) {
+    ctx.save();
+    ctx.fillStyle = `rgba(80,255,140,${(game.refuelT * 0.12).toFixed(3)})`;
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
     ctx.restore();
   }
@@ -542,16 +596,32 @@ export function render(ctx, game, t) {
     ctx.stroke();
   }
 
-  // Mining beam.
+  // Mining beam: bright animated core + glow, with a progress ring.
   if (g.mining) {
-    ctx.strokeStyle = 'rgba(255,210,127,0.8)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([4, 6]);
+    const b = g.mining;
+    const prog = Math.min(1, g.mineProgress / MINE_TICK);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,210,127,0.25)';
+    ctx.lineWidth = 7;
     ctx.beginPath();
     ctx.moveTo(g.ship.x, g.ship.y);
-    ctx.lineTo(g.mining.x, g.mining.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,230,160,0.95)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([10, 8]);
+    ctx.lineDashOffset = -t * 60;
+    ctx.beginPath();
+    ctx.moveTo(g.ship.x, g.ship.y);
+    ctx.lineTo(b.x, b.y);
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.strokeStyle = '#ffd27f';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.radius + 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // Particles.
@@ -565,6 +635,51 @@ export function render(ctx, game, t) {
   ctx.globalAlpha = 1;
 
   drawShip(ctx, g.ship, t);
+
+  // Speed lines when drifting fast — streaks trailing the ship.
+  const sp = g.ship.speed;
+  if (sp > 140) {
+    const n = sp > 260 ? 5 : 3;
+    const vx = g.ship.vx / sp;
+    const vy = g.ship.vy / sp;
+    ctx.save();
+    ctx.strokeStyle = `rgba(180,210,255,${Math.min(0.5, (sp - 140) / 400).toFixed(3)})`;
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < n; i++) {
+      const off = (i - (n - 1) / 2) * 14;
+      const bx = g.ship.x - vx * 26 - vy * off;
+      const by = g.ship.y - vy * 26 + vx * off;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx - vx * 34, by - vy * 34);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Docking progress bar above the ship.
+  if (g.docked) {
+    const bw = 120;
+    const bx = g.ship.x - bw / 2;
+    const by = g.ship.y - 40;
+    ctx.save();
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#7dff8a';
+    ctx.fillText('DELIVERING CARGO…', g.ship.x, by - 8);
+    ctx.fillStyle = 'rgba(5,10,22,0.85)';
+    roundRect(ctx, bx - 4, by - 4, bw + 8, 20, 5);
+    ctx.fill();
+    const fw = bw * Math.min(1, g.dockProgress / 1.2);
+    if (fw > 0) {
+      ctx.fillStyle = '#7dff8a';
+      roundRect(ctx, bx, by, fw, 12, 3);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.textAlign = 'left';
+  }
+
   ctx.restore();
 
   // Nav target label, in screen space so it never clips off-world.
@@ -575,8 +690,61 @@ export function render(ctx, game, t) {
     ctx.font = '12px monospace';
     ctx.fillStyle = '#ffd27f';
     ctx.textAlign = 'center';
-    ctx.fillText(`${g.navTarget.name} — ${d} km`, clamp(mx, 90, CANVAS_W - 90), clamp(my - 10, 60, CANVAS_H - 20));
+    // Stay clear of the RIFT banner while it is showing.
+    const labelMinY = g.riftBannerT > 0 ? 100 : 60;
+    ctx.fillText(`${g.navTarget.name} — ${d} km`, clamp(mx, 90, CANVAS_W - 90), clamp(my - 10, labelMinY, CANVAS_H - 20));
     ctx.textAlign = 'left';
+  }
+
+  // Whisper Rift: banner + off-screen edge marker (P0 — the find must be VISIBLE).
+  const rift = g.world.sites.find((s) => s.id === 'rift');
+  if (rift && rift.found) {
+    const rx = rift.x - g.camera.x;
+    const ry = rift.y - g.camera.y;
+    const onScreen = rx > 60 && rx < CANVAS_W - 60 && ry > 80 && ry < CANVAS_H - 80;
+    if (!onScreen) {
+      const cx = clamp(rx, 50, CANVAS_W - 50);
+      // Keep the marker (and its label) below the RIFT banner while it shows.
+      const cy = clamp(ry, g.riftBannerT > 0 ? 130 : 90, CANVAS_H - 50);
+      const ang = Math.atan2(ry - cy, rx - cx);
+      const d = Math.round(Math.hypot(rift.x - g.ship.x, rift.y - g.ship.y));
+      const pulse = 0.65 + 0.35 * Math.sin(t * 4);
+      ctx.save();
+      ctx.globalAlpha = pulse;
+      ctx.translate(cx, cy);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#ff8fa3';
+      ctx.beginPath();
+      ctx.moveTo(16, 0);
+      ctx.lineTo(-10, -11);
+      ctx.lineTo(-10, 11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      ctx.font = 'bold 12px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff8fa3';
+      ctx.fillText(`RIFT ${d} km`, clamp(cx, 70, CANVAS_W - 70), clamp(cy + 26, 100, CANVAS_H - 12));
+      ctx.textAlign = 'left';
+    }
+    if (g.riftBannerT > 0) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, g.riftBannerT);
+      ctx.font = 'bold 16px monospace';
+      ctx.textAlign = 'center';
+      const msg = '◆ WHISPER RIFT FOUND — follow the pink marker ◆';
+      const w = ctx.measureText(msg).width + 32;
+      ctx.fillStyle = 'rgba(60,10,30,0.85)';
+      roundRect(ctx, CANVAS_W / 2 - w / 2, 56, w, 32, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#ff8fa3';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#ffb3c1';
+      ctx.fillText(msg, CANVAS_W / 2, 73);
+      ctx.restore();
+      ctx.textAlign = 'left';
+    }
   }
 
   // Screen-space UI.

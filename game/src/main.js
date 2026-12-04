@@ -58,12 +58,14 @@ function stageShot(shot) {
     game.addLog('Survey of Kestrel Reach begins. Deliver 120 units to Harbor Station.', 'goal');
     game.scanPulse = { x: game.ship.x, y: game.ship.y, r: 320, max: 780 };
     game.mining = vell;
+    game.mineProgress = 0.35; // progress ring visibly part-filled
   } else if (shot === 'survey') {
     const ostro = planet('ostro');
     ostro.scanned = true;
     const rift = site('rift');
     rift.found = true;
     game.riftFound = true;
+    game.riftBannerT = 6; // P0 banner visible in the shot
     game.deepScan = true;
     game.teleport(ostro.x - 260, ostro.y - 40);
     game.ship.angle = 0.9;
@@ -95,6 +97,15 @@ function stageShot(shot) {
     game.addLog('Cargo hold nearly full — dock at Harbor Station to deliver.', 'info');
     game.docked = true;
     game.dockProgress = 0.4;
+    // Staged cargo pods drifting ship -> station for the photo.
+    for (let i = 0; i < 8; i++) {
+      const f = i / 8;
+      game.particles.push({
+        x: game.ship.x + (harbor.x - game.ship.x) * f,
+        y: game.ship.y + (harbor.y - game.ship.y) * f,
+        vx: 0, vy: 0, life: 0.8, color: '#7dff8a',
+      });
+    }
   }
 }
 
@@ -142,6 +153,7 @@ function runSelfTest() {
     g.teleport(rift.x - 900, rift.y);
     g.deepScanSweep();
     check('deep scan finds the rift', g.riftFound === true && rift.found === true);
+    check('deep scan shows the rift on screen', g.riftBannerT > 0 && g.navTarget === rift);
 
     // Dock and deliver.
     const h = g.world.harbor;
@@ -149,10 +161,17 @@ function runSelfTest() {
     g.tryDock();
     check('dock engages', g.docked === true);
     const idle = { down: () => false, pressed: () => false, click: () => false, mouse: { clickX: 0, clickY: 0 }, endFrame: () => {} };
-    for (let i = 0; i < 120; i++) g.update(idle, 1 / 60);
+    for (let i = 0; i < 30; i++) g.update(idle, 1 / 60);
+    check('docking shows cargo transfer', g.docked === true && g.particles.length > 0);
+    for (let i = 0; i < 90; i++) g.update(idle, 1 / 60);
     check('delivery empties cargo', g.cargoTotal === 0);
     check('delivery refuels', g.ship.fuel === 100);
     check('delivery counts units', g.delivered > 0);
+
+    // Refuel feedback fires on delivery.
+    g.giveCargo('ferrite', 2);
+    g.deliverCargo();
+    check('delivery flashes refuel feedback', g.refuelT > 0 && g.ship.fuel === 100);
 
     // Win path.
     g.setDelivered(119);
